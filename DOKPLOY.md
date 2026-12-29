@@ -103,10 +103,17 @@ First deploy takes a few minutes (pnpm install + Vite build). Check:
   tokens" enabled. Then set `GITHUB_APP_SLUG`, `GITHUB_APP_CLIENT_ID`,
   `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_PRIVATE_KEY` (use `\n` for newlines) in the
   Environment tab and redeploy.
+- **Sandbox daemon**: the `core` image compiles `lunal-daemon` for x64 Linux and serves it
+  from `/daemon/local/linux-x64` (`DAEMON_DIR=/app/daemon-bin`), so sandboxes whose image
+  doesn't ship the daemon — e.g. **Boat**, which boots its own Ubuntu base — download it at
+  start instead of failing with `lunal-daemon isn't installed in this sandbox's image.`
+  For arm64/musl sandboxes or providers running Mac/Windows machines (Instabox), publish all
+  targets to R2 instead.
 - **Cloudflare R2** (recommended, optional): uploads, students' documents, saved work of
-  paused sandboxes and runtime daemon-binary updates need R2 (`R2_ACCOUNT_ID`,
-  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`). Without it, sandboxes still
-  work using the daemon baked into `SANDBOX_IMAGE`; upload features stay off.
+  paused sandboxes and daemon binaries for every target/architecture need R2
+  (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`). Without it,
+  Linux x64 sandboxes still work using the daemon baked into `SANDBOX_IMAGE` or the one
+  served by `core`; upload features stay off.
 
 ## 6. Operations
 
@@ -132,6 +139,7 @@ First deploy takes a few minutes (pnpm install + Vite build). Check:
 | Terminal or live output doesn't stream | WebSockets/SSE are proxied by nginx; if you put Cloudflare in front, keep WebSockets enabled and don't cache `/api`. |
 | `P1000`/connection errors in migrations | Wrong DB password, or special characters in `POSTGRES_PASSWORD` broke the URL. Use letters and digits, or change `DATABASE_URL` manually in the compose file. |
 | Sandboxes can't connect (`daemon_unreachable`) | `SANDBOX_API_URL` must be the public HTTPS URL reachable from the sandbox provider's cloud (not `localhost`), and DNS/TLS must be working from the internet. |
+| Boat (or any image without the daemon): `lunal-daemon isn't installed in this sandbox's image.` | The sandbox couldn't download the daemon. On a current `core` image `DAEMON_DIR=/app/daemon-bin` serves it at `/daemon/local/linux-x64` — check `https://lunal.example.com/daemon/local/linux-x64` returns a binary, and that `SANDBOX_API_URL` is reachable from Boat. For non-x64/musl/Mac/Windows sandboxes configure R2. |
 | Web shows old key/URL after env change | `CLERK_PUBLISHABLE_KEY` and `VITE_API_URL` are build-time values; trigger a redeploy/rebuild. |
 
 ## 8. Try it locally (optional)

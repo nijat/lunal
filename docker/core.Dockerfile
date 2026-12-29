@@ -12,7 +12,7 @@ ENV PNPM_HOME=/pnpm \
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates openssl \
  && rm -rf /var/lib/apt/lists/* \
- && npm install -g pnpm@10.27.0
+ && npm install -g pnpm@10.27.0 bun@1.4.5
 
 WORKDIR /app
 
@@ -31,20 +31,27 @@ COPY landing/package.json ./landing/
 COPY mobile/package.json ./mobile/
 
 # core's postinstall runs `prisma generate`, which does not need a database.
-RUN pnpm install --frozen-lockfile --filter core... --filter @lunal/shared...
+# The daemon is filtered in too so its binary can be compiled below.
+RUN pnpm install --frozen-lockfile --filter core... --filter daemon...
 
 COPY shared ./shared
 COPY core ./core
+COPY daemon ./daemon
 
 # Generate the Prisma client without a live database (same as CI does for builds).
 ENV PRISMA_GENERATE_ONLY=1
 RUN pnpm --filter @lunal/shared build && pnpm --filter core build
 
+# The sandbox daemon for x64 Linux (glibc; Boat, Modal, Daytona, Vercel), served
+# to sandboxes that don't have it baked into their image via /daemon/binary/.
+RUN pnpm --filter daemon compile:linux-x64
+
 
 FROM node:22-bookworm-slim AS runtime
 
 ENV NODE_ENV=production \
-    PORT=4000
+    PORT=4000 \
+    DAEMON_DIR=/app/daemon-bin
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates openssl \
@@ -68,6 +75,10 @@ COPY --from=build /app/core/dist ./core/dist
 COPY --from=build /app/core/assets ./core/assets
 COPY --from=build /app/core/prisma ./core/prisma
 COPY --from=build /app/core/prisma.config.ts ./core/prisma.config.ts
+
+# Sandboxes without lunal-daemon in their image (e.g. Boat's Ubuntu base) fetch
+# it from this server at start: DAEMON_DIR exposes the manifest and the binary.
+COPY --from=build --chmod=0755 /app/daemon/dist/lunal-daemon-linux-x64 /app/daemon-bin/lunal-daemon-linux-x64
 
 COPY docker/core-entrypoint.sh /usr/local/bin/core-entrypoint.sh
 RUN chmod +x /usr/local/bin/core-entrypoint.sh
