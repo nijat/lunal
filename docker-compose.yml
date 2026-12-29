@@ -1,0 +1,157 @@
+# Lunal for Dokploy — Docker Compose deployment.
+#
+#   postgres  Postgres 17 (named volume, internal network only)
+#   core      Lunal API (Express + Prisma + WebSocket gateways)
+#   web       Lunal web app (static build served by nginx, /api proxied to core)
+#
+# In Dokploy: create a Compose service from this repository, set the compose
+# path to ./docker-compose.yml, paste .env.dokploy.example into the
+# Environment tab, fill in the values, then add a domain for service `web`
+# on container port 80. See DOKPLOY.md for the full walkthrough.
+#
+# Local test: cp .env.dokploy.example .env && docker compose up -d --build
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lunal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the Environment tab}
+      POSTGRES_DB: ${POSTGRES_DB:-lunal}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lunal} -d ${POSTGRES_DB:-lunal}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - internal
+
+  core:
+    build:
+      context: .
+      dockerfile: docker/core.Dockerfile
+    restart: unless-stopped
+    init: true
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      # Keep POSTGRES_PASSWORD URL-safe (letters and digits): it is embedded in the URL.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-lunal}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the Environment tab}@postgres:5432/${POSTGRES_DB:-lunal}?schema=public
+      DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-}
+
+      # Clerk (sign-in). The publishable key is also passed to the web build below.
+      CLERK_SECRET_KEY: ${CLERK_SECRET_KEY:?Set CLERK_SECRET_KEY in the Environment tab}
+      CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:?Set CLERK_PUBLISHABLE_KEY in the Environment tab}
+      CLERK_JWT_KEY: ${CLERK_JWT_KEY:-}
+      CLERK_WEBHOOK_SIGNING_SECRET: ${CLERK_WEBHOOK_SIGNING_SECRET:-}
+      CLERK_TELEMETRY_DISABLED: "1"
+
+      # 32 random bytes, base64. Encrypts provider keys and agent logins at rest.
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:?Set CREDENTIALS_ENCRYPTION_KEY in the Environment tab}
+
+      # The app's public origin first (CORS + Clerk token azp check).
+      WEB_ORIGINS: ${WEB_ORIGINS:?Set WEB_ORIGINS to your app URL, e.g. https://lunal.example.com}
+      # This API as sandboxes reach it. With the single-domain setup this is the same as WEB_ORIGINS.
+      SANDBOX_API_URL: ${SANDBOX_API_URL:?Set SANDBOX_API_URL to your app URL, e.g. https://lunal.example.com}
+      # Traefik (Dokploy) -> nginx (web) -> core = 2 proxy hops.
+      TRUST_PROXY: ${TRUST_PROXY:-2}
+
+      # Optional wildcard for task previews, e.g. https://preview.example.com with
+      # DNS *.preview.example.com pointing at the server.
+      PREVIEW_BASE_URL: ${PREVIEW_BASE_URL:-}
+      # Sandbox image used by Modal / Daytona / Vercel unless a user names another.
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-ghcr.io/rinkitadhana/lunal/sandbox:latest}
+
+      # Billing is off by default: anyone who can sign in can start tasks.
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
+      POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
+      POLAR_WEBHOOK_SECRET: ${POLAR_WEBHOOK_SECRET:-}
+      POLAR_SELFHOST_PRODUCT_ID: ${POLAR_SELFHOST_PRODUCT_ID:-}
+      POLAR_SERVER: ${POLAR_SERVER:-sandbox}
+
+      # Optional admin API (/admin/v1), at least 32 characters.
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+
+      # Optional GitHub App (all four or none).
+      GITHUB_APP_SLUG: ${GITHUB_APP_SLUG:-}
+      GITHUB_APP_CLIENT_ID: ${GITHUB_APP_CLIENT_ID:-}
+      GITHUB_APP_CLIENT_SECRET: ${GITHUB_APP_CLIENT_SECRET:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GITHUB_APP_CALLBACK_URL: ${GITHUB_APP_CALLBACK_URL:-}
+
+      # Optional Cloudflare R2 for uploads, daemon binaries and saved work (all four or none).
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+
+      # Optional Slack integration (disabled unless SLACK_ENABLED=true).
+      SLACK_ENABLED: ${SLACK_ENABLED:-false}
+      SLACK_CLIENT_ID: ${SLACK_CLIENT_ID:-}
+      SLACK_CLIENT_SECRET: ${SLACK_CLIENT_SECRET:-}
+      SLACK_SIGNING_SECRET: ${SLACK_SIGNING_SECRET:-}
+      SLACK_REDIRECT_URL: ${SLACK_REDIRECT_URL:-}
+
+      # Optional E2B desktop template / Sign in with Apple / App Store billing.
+      E2B_DESKTOP_TEMPLATE: ${E2B_DESKTOP_TEMPLATE:-}
+      E2B_TEMPLATE_RESIZABLE: ${E2B_TEMPLATE_RESIZABLE:-}
+      APPLE_TEAM_ID: ${APPLE_TEAM_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY: ${APPLE_PRIVATE_KEY:-}
+      APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-}
+      APPLE_APP_ID: ${APPLE_APP_ID:-}
+      APPLE_SELFHOST_PRODUCT_ID: ${APPLE_SELFHOST_PRODUCT_ID:-}
+    expose:
+      - "4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - internal
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+      args:
+        # Baked into the static bundle. /api is same-origin and proxied by nginx to core.
+        VITE_API_URL: ${VITE_API_URL:-/api}
+        VITE_CLERK_PUBLISHABLE_KEY: ${CLERK_PUBLISHABLE_KEY:?Set CLERK_PUBLISHABLE_KEY in the Environment tab}
+        # The Cloudflare Worker's Clerk proxy (/__clerk) is not part of this nginx image; leave empty.
+        VITE_CLERK_PROXY_URL: ${VITE_CLERK_PROXY_URL:-}
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      core:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - internal
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  postgres-data:
